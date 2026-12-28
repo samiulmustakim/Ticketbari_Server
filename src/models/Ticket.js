@@ -1,18 +1,30 @@
 import mongoose from "mongoose";
 
-const userSchema = new mongoose.Schema(
+const ticketSchema = new mongoose.Schema(
   {
-    name: { type: String, required: true, trim: true },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    photoURL: { type: String, default: "" },
-    role: {
+    title: { type: String, required: true, trim: true },
+    fromLocation: { type: String, required: true, trim: true },
+    toLocation: { type: String, required: true, trim: true },
+    transportType: {
       type: String,
-      enum: ["user", "vendor", "admin"],
-      default: "user",
+      enum: ["Bus", "Train", "Launch", "Plane"],
+      required: true,
     },
-    isFraud: { type: Boolean, default: false },
+    price: { type: Number, required: true, min: 0 },
+    quantity: { type: Number, required: true, min: 0 },
+    departureDateTime: { type: Date, required: true },
+    perks: [{ type: String }],
+    image: { type: String, required: true },
+    vendorName: { type: String, required: true },
+    vendorEmail: { type: String, required: true, lowercase: true },
+    verificationStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+      default: "pending",
+    },
+    isAdvertised: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
 
-export default mongoose.model("User", userSchema); 
+export default mongoose.model("Ticket", ticketSchema);
