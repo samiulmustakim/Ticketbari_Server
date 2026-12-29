@@ -1,4 +1,5 @@
 import express from "express";
+import mongoose from "mongoose";
 import Ticket from "../models/Ticket.js";
 import User from "../models/User.js";
 import { verifyJWT } from "../middleware/authMiddleware.js";
@@ -9,40 +10,70 @@ const router = express.Router();
 // Helper: get emails of fraud vendors so their tickets stay hidden
 const getFraudVendorEmails = async () => {
   const fraudVendors = await User.find({ isFraud: true }).select("email");
-  return fraudVendors.map((v) => v.email);
+  return fraudVendors
+    .map((v) => String(v.email || "").trim().toLowerCase())
+    .filter(Boolean);
 };
 
-// Public: Advertised tickets (exactly up to 6 approved, non-fraud)
+const buildApprovedFilter = (fraudEmails) => {
+  const filter = {
+    $and: [
+      {
+        $or: [{ verificationStatus: "approved" }, { status: "approved" }],
+      },
+      {
+        $nor: [{ vendorFraud: true }, { isVendorFraud: true }],
+      },
+    ],
+  };
+
+  if (fraudEmails.length > 0) {
+    filter.$and.push({
+      $or: [
+        { vendorEmail: { $nin: fraudEmails } },
+        { vendorEmail: { $exists: false } },
+        { vendorEmail: "" },
+        { vendorEmail: null },
+      ],
+    });
+  }
+
+  return filter;
+};
+
+// Public: Advertised tickets (up to 6 approved, non-fraud)
 router.get("/advertised", async (req, res) => {
   try {
     const fraudEmails = await getFraudVendorEmails();
-    const tickets = await Ticket.find({
-      verificationStatus: "approved",
+    const filter = {
+      ...buildApprovedFilter(fraudEmails),
       isAdvertised: true,
-      vendorEmail: { $nin: fraudEmails },
-    })
-      .sort({ updatedAt: -1 })
+    };
+
+    const tickets = await Ticket.find(filter)
+      .sort({ updatedAt: -1, createdAt: -1 })
       .limit(6);
 
     res.json({ tickets });
   } catch (err) {
+    console.error("ADVERTISED TICKETS ERROR:", err);
     res.status(500).json({ message: "Failed to load advertised tickets" });
   }
 });
 
-// Public: Latest tickets (6-8 approved, non-fraud)
+// Public: Latest tickets (up to 8 approved, non-fraud)
 router.get("/latest", async (req, res) => {
   try {
     const fraudEmails = await getFraudVendorEmails();
-    const tickets = await Ticket.find({
-      verificationStatus: "approved",
-      vendorEmail: { $nin: fraudEmails },
-    })
+    const filter = buildApprovedFilter(fraudEmails);
+
+    const tickets = await Ticket.find(filter)
       .sort({ createdAt: -1 })
       .limit(8);
 
     res.json({ tickets });
   } catch (err) {
+    console.error("LATEST TICKETS ERROR:", err);
     res.status(500).json({ message: "Failed to load latest tickets" });
   }
 });
@@ -54,33 +85,81 @@ router.get("/", async (req, res) => {
       from = "",
       to = "",
       type = "",
+      transportType = "",
       sort = "",
+      status = "",
       page = 1,
       limit = 6,
     } = req.query;
 
     const fraudEmails = await getFraudVendorEmails();
-    const filter = {
-      verificationStatus: "approved",
-      vendorEmail: { $nin: fraudEmails },
-    };
+    const normalizedStatus = String(status || "approved").trim().toLowerCase();
 
-    if (from.trim()) {
-      filter.fromLocation = { $regex: from.trim(),$options: "i" };
+    const conditions = [];
+
+    if (normalizedStatus === "all") {
+      // No status restriction
+    } else if (normalizedStatus === "approved") {
+      conditions.push({
+        $or: [{ verificationStatus: "approved" }, { status: "approved" }],
+      });
+      conditions.push({
+        $nor: [{ vendorFraud: true }, { isVendorFraud: true }],
+      });
+      if (fraudEmails.length > 0) {
+        conditions.push({
+          $or: [
+            { vendorEmail: { $nin: fraudEmails } },
+            { vendorEmail: { $exists: false } },
+            { vendorEmail: "" },
+            { vendorEmail: null },
+          ],
+        });
+      }
+    } else {
+      conditions.push({
+        $or: [
+          { verificationStatus: normalizedStatus },
+          { status: normalizedStatus },
+        ],
+      });
     }
-    if (to.trim()) {
-      filter.toLocation = { $regex: to.trim(),$options: "i" };
+
+    const fromVal = String(from || "").trim();
+    if (fromVal) {
+      conditions.push({
+        $or: [
+          { fromLocation: { $regex: fromVal, $options: "i" } },
+          { from: { $regex: fromVal, $options: "i" } },
+        ],
+      });
     }
-    if (type && type !== "All") {
-      filter.transportType = type;
+
+    const toVal = String(to || "").trim();
+    if (toVal) {
+      conditions.push({
+        $or: [
+          { toLocation: { $regex: toVal, $options: "i" } },
+          { to: { $regex: toVal, $options: "i" } },
+        ],
+      });
     }
+
+    const typeVal = String(type || transportType || "").trim();
+    if (typeVal && typeVal.toLowerCase() !== "all") {
+      conditions.push({
+        transportType: { $regex: `^${typeVal}$`, $options: "i" },
+      });
+    }
+
+    const filter = conditions.length > 0 ? { $and: conditions } : {};
 
     let sortOption = { createdAt: -1 };
-    if (sort === "lowToHigh") sortOption = { price: 1 };
-    if (sort === "highToLow") sortOption = { price: -1 };
+    if (sort === "lowToHigh" || sort === "price_asc") sortOption = { price: 1 };
+    if (sort === "highToLow" || sort === "price_desc") sortOption = { price: -1 };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, Math.min(20, parseInt(limit, 10) || 6));
+    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 6));
     const skip = (pageNum - 1) * limitNum;
 
     const [tickets, total] = await Promise.all([
@@ -98,6 +177,7 @@ router.get("/", async (req, res) => {
       },
     });
   } catch (err) {
+    console.error("GET TICKETS ERROR:", err);
     res.status(500).json({ message: "Failed to load tickets" });
   }
 });
@@ -114,13 +194,19 @@ router.get("/vendor/mine", verifyJWT, requireRole("vendor"), async (req, res) =>
   }
 });
 
-// Protected: Ticket details
-router.get("/:id", verifyJWT, async (req, res) => {
+// Public: Ticket details (no verifyJWT so See Details works without token errors)
+router.get("/:id", async (req, res) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid ticket ID" });
+    }
+
+    const ticket = await Ticket.findById(id);
     if (!ticket) return res.status(404).json({ message: "Ticket not found" });
     res.json({ ticket });
   } catch (err) {
+    console.error("GET TICKET BY ID ERROR:", err);
     res.status(500).json({ message: "Failed to load ticket details" });
   }
 });
@@ -138,28 +224,39 @@ router.post("/", verifyJWT, requireRole("vendor"), async (req, res) => {
     const {
       title,
       fromLocation,
+      from,
       toLocation,
+      to,
       transportType,
       price,
       quantity,
       departureDateTime,
+      departureDate,
       perks,
       image,
     } = req.body;
 
+    const finalFrom = String(fromLocation || from || "").trim();
+    const finalTo = String(toLocation || to || "").trim();
+    const finalDeparture = departureDateTime || departureDate;
+
     const ticket = await Ticket.create({
       title,
-      fromLocation,
-      toLocation,
+      fromLocation: finalFrom,
+      toLocation: finalTo,
+      from: finalFrom,
+      to: finalTo,
       transportType,
       price: Number(price),
       quantity: Number(quantity),
-      departureDateTime: new Date(departureDateTime),
+      departureDateTime: new Date(finalDeparture),
+      departureDate: new Date(finalDeparture),
       perks: Array.isArray(perks) ? perks : [],
       image,
       vendorName: vendor.name,
       vendorEmail: vendor.email,
       verificationStatus: "pending",
+      status: "pending",
       isAdvertised: false,
     });
 
@@ -172,23 +269,32 @@ router.post("/", verifyJWT, requireRole("vendor"), async (req, res) => {
 // Vendor: Update ticket (disabled if rejected)
 router.patch("/:id", verifyJWT, requireRole("vendor"), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid ticket ID" });
+    }
+
     const ticket = await Ticket.findOne({
       _id: req.params.id,
       vendorEmail: req.user.email,
     });
     if (!ticket) return res.status(404).json({ message: "Ticket not found" });
-    if (ticket.verificationStatus === "rejected") {
+
+    const currentStatus = ticket.verificationStatus || ticket.status;
+    if (currentStatus === "rejected") {
       return res.status(403).json({ message: "Rejected tickets cannot be updated" });
     }
 
     const allowed = [
       "title",
       "fromLocation",
+      "from",
       "toLocation",
+      "to",
       "transportType",
       "price",
       "quantity",
       "departureDateTime",
+      "departureDate",
       "perks",
       "image",
     ];
@@ -208,12 +314,18 @@ router.patch("/:id", verifyJWT, requireRole("vendor"), async (req, res) => {
 // Vendor: Delete ticket (disabled if rejected)
 router.delete("/:id", verifyJWT, requireRole("vendor"), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid ticket ID" });
+    }
+
     const ticket = await Ticket.findOne({
       _id: req.params.id,
       vendorEmail: req.user.email,
     });
     if (!ticket) return res.status(404).json({ message: "Ticket not found" });
-    if (ticket.verificationStatus === "rejected") {
+
+    const currentStatus = ticket.verificationStatus || ticket.status;
+    if (currentStatus === "rejected") {
       return res.status(403).json({ message: "Rejected tickets cannot be deleted" });
     }
 

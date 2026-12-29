@@ -1,9 +1,27 @@
 import mongoose from "mongoose";
 
-export const connectDB = async () => {
-  if (!process.env.MONGODB_URI) {
-    throw new Error("MONGODB_URI is missing in environment variables");
+let isConnected = false;
+
+export async function connectDB() {
+  if (isConnected && mongoose.connection.readyState === 1) {
+    return mongoose.connection;
   }
-  await mongoose.connect(process.env.MONGODB_URI);
+
+  const uri = process.env.MONGO_URI || process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error("Missing MONGO_URI / MONGODB_URI in ticketbari-server/.env");
+  }
+
+  mongoose.set("bufferCommands", false);
+
+  await mongoose.connect(uri, {
+    serverSelectionTimeoutMS: 8000,
+    connectTimeoutMS: 8000,
+    socketTimeoutMS: 15000,
+    maxPoolSize: 10,
+  });
+
+  isConnected = true;
   console.log("MongoDB connected");
-};
+  return mongoose.connection;
+}
