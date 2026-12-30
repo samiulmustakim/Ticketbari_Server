@@ -40,7 +40,41 @@ router.patch("/tickets/:id/verify", async (req, res) => {
   }
 });
 
-// Advertise / Unadvertise ticket (max 6 at a time)
+// Bulk update advertised tickets (max 6 at a time) — MUST stay above /:id/advertise
+router.patch("/tickets/advertise", async (req, res) => {
+  try {
+    const { ticketIds } = req.body;
+    if (!Array.isArray(ticketIds)) {
+      return res.status(400).json({ message: "ticketIds must be an array" });
+    }
+    if (ticketIds.length > 6) {
+      return res
+        .status(400)
+        .json({ message: "Maximum 6 tickets can be advertised at a time" });
+    }
+
+    await Ticket.updateMany({}, { $set: { isAdvertised: false } });
+
+    if (ticketIds.length > 0) {
+      await Ticket.updateMany(
+        {
+          _id: { $in: ticketIds },
+          verificationStatus: "approved",
+        },
+        { $set: { isAdvertised: true } }
+      );
+    }
+
+    const updated = await Ticket.find({ isAdvertised: true }).sort({
+      createdAt: -1,
+    });
+    res.json({ ok: true, count: updated.length, tickets: updated });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to update advertised tickets" });
+  }
+});
+
+// Advertise / Unadvertise single ticket (max 6 at a time)
 router.patch("/tickets/:id/advertise", async (req, res) => {
   try {
     const { isAdvertised } = req.body;
@@ -104,7 +138,9 @@ router.patch("/users/:id/fraud", async (req, res) => {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ message: "User not found" });
     if (user.role !== "vendor") {
-      return res.status(400).json({ message: "Only vendors can be marked as fraud" });
+      return res
+        .status(400)
+        .json({ message: "Only vendors can be marked as fraud" });
     }
 
     user.isFraud = true;
